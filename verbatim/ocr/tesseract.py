@@ -43,11 +43,17 @@ def tess_pass(img, args):
     # The tallest word of each line sets the size of all of them. A word's
     # own box is taller with a capital or a descender ("Conven-" against
     # "tion"), and the layout code reads a change of size as a new paragraph.
+    # Its words also share the line's own height on the page: on a crooked
+    # scan a line climbs past its neighbour, and words regrouped by their own
+    # height were woven into the line above.
     line_height: dict = {}
+    middles: dict = {}
     for i, txt in enumerate(data["text"]):
         if txt.strip():
             key = (data["block_num"][i], data["par_num"][i], data["line_num"][i])
             line_height[key] = max(line_height.get(key, 0), data["height"][i])
+            middles.setdefault(key, []).append(data["top"][i] + data["height"][i] / 2)
+    line_middle = {k: statistics.median(v) for k, v in middles.items()}
     words, chars, confs = [], [], []
     for i, txt in enumerate(data["text"]):
         txt = txt.strip()
@@ -62,11 +68,12 @@ def tess_pass(img, args):
                        and sum(ch.isalnum() for ch in txt) < 2):
             continue
         x0 = data["left"][i] * scale
-        top = data["top"][i] * scale
         x1 = x0 + data["width"][i] * scale
-        bottom = top + data["height"][i] * scale
         key = (data["block_num"][i], data["par_num"][i], data["line_num"][i])
-        size = line_height.get(key, data["height"][i]) * scale
+        size = line_height[key] * scale
+        height = data["height"][i] * scale
+        top = line_middle[key] * scale - height / 2
+        bottom = top + height
         words.append({"text": txt, "x0": x0, "x1": x1, "top": top,
                       "bottom": bottom, "upright": True, "conf": conf})
         # one synthetic character per word, so the layout code can judge size
