@@ -37,7 +37,7 @@ from .extract.page import read_page
 from .extract.paragraphs import build_paragraphs, join_lines, metrics
 from .extract.pdfio import release, straighten
 from .extract.text import BULLET_RE, HYPHENS, LOWER_START_RE, TERMINAL_RE, alnum_count, squeeze
-from .ocr.detect import needs_ocr
+from .ocr.detect import check_ocr, needs_ocr, resolve_languages
 from .ocr.layer import MIN_CONF, LayerJudge, full_page_picture, layer_words
 from .ocr.markdown import markdown_to_blocks
 from .ocr.mistral import mistral_ocr
@@ -141,6 +141,16 @@ def _assign_offsets(text: str, blocks: list) -> None:
                 s.char_start, s.char_end = at, end
 
 
+def _yardstick(args):
+    """The settings Tesseract judges a text layer with, or None without it."""
+    usable, _ = check_ocr("tesseract")
+    if not usable:
+        return None
+    settings = _copy_with(args, ocr_engine="tesseract")
+    resolve_languages(settings, log=lambda *a, **k: None)
+    return settings
+
+
 def convert(path: Path, args, progress=None, log=print) -> ConversionResult:
     """progress(done_pages, total_pages, note) is called as work advances."""
     st = {"pages": 0, "tables": 0, "dropped": 0, "twocol": 0,
@@ -157,8 +167,13 @@ def convert(path: Path, args, progress=None, log=print) -> ConversionResult:
         pages, pending = [], []
         judge = LayerJudge()
         held: dict = {}                 # page number -> a reading not yet used
+        garbled: list = []              # pages left for the model to read again
         remembered: dict = {}           # language found by a trial reading
-        base = args
+        # Judging a text layer takes a second reading, and that is always
+        # Tesseract's, whichever engine converts. Looked up only when a page
+        # needs it.
+        base = args if args.ocr_engine == "tesseract" else None
+        no_yardstick = False
 
         def read_with_tesseract(page, pd, layer_text=""):
             page_args = base
@@ -192,10 +207,19 @@ def convert(path: Path, args, progress=None, log=print) -> ConversionResult:
                 # A scan with an old recognition laid over it: read it again
                 # and keep whichever reading is sound (see ocr.layer).
                 relay = (not scanned and args.ocr != "off"
-                         and args.ocr_engine == "tesseract"
                          and judge.verdict != "sound" and full_page_picture(page))
+                if relay and base is None and not no_yardstick:
+                    base = _yardstick(args)
+                    if base is None:
+                        no_yardstick = True
+                        log("   ! this scan carries its own text layer, and without "
+                            "Tesseract verbatim cannot tell whether it is any good")
                 if scanned and args.ocr_engine != "tesseract":
                     pending.append(i)
+                elif relay and no_yardstick:
+                    pass
+                elif relay and judge.verdict == "poor" and args.ocr_engine != "tesseract":
+                    garbled.append(i)       # already judged: no need to probe it
                 elif scanned or relay:
                     try:
                         reading = read_with_tesseract(page, pd, pd.raw_text if relay else "")
@@ -208,21 +232,21 @@ def convert(path: Path, args, progress=None, log=print) -> ConversionResult:
                         judge.add(layer_words(pd.words), reading[0])
                         held[i] = reading
                 pages.append(pd)
-                if judge.verdict == "poor":
-                    for pd_held in pages:
-                        if pd_held.number in held:
-                            use_reading(pd_held, held.pop(pd_held.number), replacing=True)
                 release(page)
         judge.decide(final=True)
         if judge.verdict == "poor":
-            for pd in pages:
-                if pd.number in held:
-                    use_reading(pd, held.pop(pd.number), replacing=True)
-        st["relaid_pages"] = [pd.number for pd in pages if getattr(pd, "relaid", False)]
-        if st["relaid_pages"]:
-            log(f"   the text layer of {len(st['relaid_pages'])} scanned page(s) was "
-                f"an old, garbled recognition ({judge.share:.0%} of clearly read "
-                "words missing): read again with Tesseract")
+            garbled = sorted({*garbled, *held})
+            log(f"   the text layer of {len(garbled)} scanned page(s) is an old, "
+                f"garbled recognition ({judge.share:.0%} of clearly read words "
+                f"missing): reading them again with {args.ocr_engine.capitalize()}")
+            if args.ocr_engine == "tesseract":
+                for pd in pages:
+                    if pd.number in held:
+                        use_reading(pd, held[pd.number], replacing=True)
+            else:
+                pending = sorted({*pending, *garbled})
+        else:
+            garbled = []
         if pending:
             if args.ocr == "always":
                 log(f"   OCR = always: sending all {len(pending)} page(s) to "
@@ -238,8 +262,16 @@ def convert(path: Path, args, progress=None, log=print) -> ConversionResult:
                         pd.looks_scanned = False
                         pd.raw_chars = len(squeeze(pd.ocr_text))
                         pd.raw_alnum = alnum_count(pd.ocr_text)
+                        if pd.number in garbled:
+                            pd.tables, pd.raw_text, pd.relaid = [], "", True
             except Exception as exc:
                 log(f"   ! Mistral OCR failed: {exc}")
+        st["relaid_pages"] = [pd.number for pd in pages if pd.relaid]
+        # Known to be garbled, and still what the text was taken from.
+        st["garbled_pages"] = [n for n in garbled if n not in st["relaid_pages"]]
+        if st["garbled_pages"]:
+            log(f"   ! {len(st['garbled_pages'])} page(s) could not be read again: "
+                "their text is the garbled one from the PDF")
         tick(total, total, "")
 
     st["pages"] = len(pages)

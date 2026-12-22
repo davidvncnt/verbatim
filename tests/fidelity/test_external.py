@@ -292,10 +292,9 @@ def layered(synthetic_dir, tmp_path_factory):
                 page.text(ln["x0"], height - ln["bottom"] + 2, text, size=10, invisible=True)
             pages.append(page)
         layer = write_pdf(out / f"{name}-layer.pdf", pages)
-        writer = PdfWriter()
-        for picture, text in zip(PdfReader(str(scan)).pages, PdfReader(str(layer)).pages):
+        writer = PdfWriter(clone_from=str(scan))
+        for picture, text in zip(writer.pages, PdfReader(str(layer)).pages):
             picture.merge_page(text)
-            writer.add_page(picture)
         made[name] = out / f"{name}.pdf"
         with open(made[name], "wb") as fh:
             writer.write(fh)
@@ -330,3 +329,81 @@ def test_a_text_copied_from_a_garbled_layer_is_pointed_out(layered, tmp_path):
     record = run(tmp_path, old_style(layered["garbled"]), layered["garbled"], ocr=True)
     found = [f for f in record["assessment"]["findings"] if f["kind"] == "poor_text_layer"]
     assert found and found[0]["params"]["pages"] == "1-3"
+
+
+# The Convert tab always converts with Mistral. The first version of this only
+# ran when Tesseract was the converting engine, so it never ran there at all.
+
+def _convert_with_mistral(pdf, monkeypatch, reply):
+    from verbatim import pipeline
+    asked = []
+
+    def fake(path, pages, args, log=print):
+        asked.append(list(pages))
+        return reply(pages)
+
+    monkeypatch.setattr(pipeline, "mistral_ocr", fake)
+    settings = Settings(ocr="auto", ocr_engine="mistral", mistral_key="test")
+    return convert(pdf, settings, log=lambda *a, **k: None), asked
+
+
+@pytest.mark.skipif(not _tesseract(), reason="Tesseract is not installed")
+def test_converting_sends_a_garbled_layer_to_the_model(layered, monkeypatch):
+    res, asked = _convert_with_mistral(
+        layered["garbled"], monkeypatch,
+        lambda pages: ({1: "The guidelines are adopted as the model reads them.",
+                        2: "A synthesis report is requested from the secretariat.",
+                        3: "The Subsidiary Body considers it at its next session."},
+                       dict.fromkeys(pages, 95.0)))
+    assert asked == [[1, 2, 3]]
+    assert res.stats["relaid_pages"] == [1, 2, 3]
+    assert res.stats["garbled_pages"] == []
+    assert "as the model reads them" in res.text
+    assert "B6dy" not in res.text and "B6dy" not in res.raw_text
+    assert {p.source for p in res.pages} == {"recognised_model"}
+
+
+@pytest.mark.skipif(not _tesseract(), reason="Tesseract is not installed")
+def test_a_sound_layer_costs_no_paid_page(layered, monkeypatch):
+    res, asked = _convert_with_mistral(layered["sound"], monkeypatch,
+                                       lambda pages: ({}, {}))
+    assert asked == []
+    assert res.stats["relaid_pages"] == [] == res.stats["garbled_pages"]
+
+
+@pytest.mark.skipif(not _tesseract(), reason="Tesseract is not installed")
+def test_a_garbled_layer_that_could_not_be_read_again_is_not_passed(layered, monkeypatch):
+    from verbatim.qa.gate import QualityGate
+    res, _ = _convert_with_mistral(layered["garbled"], monkeypatch,
+                                   lambda pages: ({}, {}))      # refused, or blank
+    assert res.stats["garbled_pages"] == [1, 2, 3]
+    verdict = QualityGate().assess(res, str(layered["garbled"]))
+    assert verdict.verdict == "reject"
+    assert "garbled_layer_kept" in [f.key for f in verdict.findings]
+
+
+def test_without_tesseract_a_scan_keeps_its_layer(layered, monkeypatch):
+    from verbatim import pipeline
+    monkeypatch.setattr(pipeline, "check_ocr", lambda *a: (False, "missing"))
+    said = []
+    settings = Settings(ocr="auto", ocr_engine="mistral", mistral_key="test")
+    res = convert(layered["garbled"], settings, log=lambda m, *a, **k: said.append(m))
+    assert res.stats["relaid_pages"] == []
+    assert sum("without Tesseract" in m for m in said) == 1
+
+
+def test_a_crooked_scan_keeps_its_lines_apart(monkeypatch):
+    """Two lines climbing to the right: the end of the lower one is level with
+    the start of the upper one, and regrouping words by height wove them."""
+    import pytesseract
+
+    from verbatim.extract.columns import group_rows
+    from verbatim.ocr.tesseract import tess_pass
+    text = ["one", "two", "three", "four", "five", "six"]
+    data = {"text": text, "conf": [95] * 6, "width": [300] * 6, "height": [40] * 6,
+            "left": [0, 900, 1800] * 2, "top": [160, 130, 100, 220, 190, 160],
+            "block_num": [1] * 6, "par_num": [1] * 6, "line_num": [1, 1, 1, 2, 2, 2]}
+    monkeypatch.setattr(pytesseract, "image_to_data", lambda *a, **k: data)
+    words, *_ = tess_pass(None, Settings(ocr_language="eng"))
+    rows = [[w["text"] for w in r["ws"]] for r in group_rows(words)]
+    assert rows == [["one", "two", "three"], ["four", "five", "six"]]

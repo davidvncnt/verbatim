@@ -124,6 +124,14 @@ class QualityGate:
                 params={"n": len(result.stats["scanned"])},
                 page=result.stats["scanned"][0]))
 
+        garbled = result.stats.get("garbled_pages")
+        if garbled:
+            # Compared with the layer it was copied from, such a text is
+            # perfect. Only this says otherwise.
+            findings.append(Finding(
+                kind="poor_text_layer", severity=HIGH, key="garbled_layer_kept",
+                params={"n": len(garbled)}, page=garbled[0]))
+
         # --- intrinsic trip-wires, which fire without a baseline ------------
         # Every tripped limit produces a located finding. Previously four of
         # them rejected the file without adding one, so the reviewer saw a

@@ -36,10 +36,11 @@ produit un fichier `.txt` par document :
 **Ne pas recopier un texte abîmé.** Beaucoup d'anciennes numérisations portent
 un texte invisible ajouté il y a longtemps par un logiciel de reconnaissance de
 caractères, souvent de mauvaise qualité : « contr6lCs » pour « contrôlés »,
-« L la » pour « à la », du russe lu comme des lettres latines. verbatim relit
-ces pages avec Tesseract, dans la langue de chaque page, et garde la meilleure
-des deux lectures. Les fichiers déjà copiés d'un tel texte sont signalés dans
-l'onglet *Vérifier*.
+« L la » pour « à la », du russe lu comme des lettres latines. Tesseract relit
+les premières pages pour juger ce texte. S'il est abîmé, toutes ces pages sont
+relues par Mistral (elles sont donc payantes) ; s'il est bon, il est gardé et
+rien n'est envoyé. Il faut donc Tesseract **et** une clé Mistral. Les fichiers
+déjà copiés d'un tel texte sont signalés dans l'onglet *Vérifier*.
 
 **Sans rien inventer.** Chaque mot du texte vient du PDF. Quand le PDF contient
 du texte sélectionnable, verbatim le lit directement, sans intelligence

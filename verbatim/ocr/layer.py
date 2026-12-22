@@ -20,6 +20,9 @@ errors), and the threshold sits between the two.
 The decision is made for the whole document from its first pages, so a sound
 layer costs a few pages of recognition and a garbled one is replaced
 throughout.
+
+Tesseract only judges. The pages are read again by whichever engine converts:
+Mistral in the Convert tab, Tesseract where Review needs its own reading.
 """
 
 from __future__ import annotations
